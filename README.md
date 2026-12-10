@@ -68,7 +68,7 @@ This repository contains the complete, reproducible statistical analysis for **S
 
 ```text
 .
-├── data/
+├── code/
 │   └── Borja-Daileg_LinearModels_SA2.Rmd           # Complete R Markdown source file
 │   └── Borja-Daileg_LinearModels_SA2.R             # Standalone R script exporting all tables & figures
 │   └── Borja-Daileg_LinearModels_FA7.html          # Rendered HTML report
@@ -77,7 +77,7 @@ This repository contains the complete, reproducible statistical analysis for **S
 ├── output/
 │   ├── figures/                                    # High-resolution plots (fig01 to fig12 .png)
 │   └── tables/                                     # Exported tables (table01 to table26 .csv & .png + all 256 models)
-├── output/
+├── report/
 │   └── Borja-Daileg_LinearModels_FA7.html          # Rendered PDF report
 └── README.md                                       # Project title, problem, dataset, packages & reproduction guide
 ```
