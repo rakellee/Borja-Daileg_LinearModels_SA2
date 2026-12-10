@@ -1,5 +1,5 @@
 # APM1205 Linear Models | Summative Assessment 2 (SA2)
-## UCI Concrete Compressive Strength Dataset
+## Using UCI Concrete Compressive Strength Dataset
 ## Regression Diagnostics, Collinearity, Model Selection, Averaging, Validation, and Polynomial Regression on Concrete Compressive Strength
 
 **Authors:** Rachelle Erika D. Borja & Kristine Arllaine S. Daileg  
