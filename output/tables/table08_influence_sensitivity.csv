@@ -1,0 +1,10 @@
+"Term","Full_Train_Est","Trimmed_Est","Abs_Diff","Pct_Change","Same_Sign"
+"(Intercept)",-59.387,-45.0236,14.3634,24.19,TRUE
+"Cement",0.1292,0.1288,-4e-04,-0.32,TRUE
+"Slag",0.12,0.1211,0.001,0.86,TRUE
+"FlyAsh",0.1026,0.0964,-0.0062,-6.07,TRUE
+"Water",-0.1051,-0.1271,-0.022,-20.92,TRUE
+"Superplasticizer",0.2493,0.345,0.0956,38.36,TRUE
+"CoarseAgg",0.0286,0.0228,-0.0058,-20.27,TRUE
+"FineAgg",0.0361,0.0277,-0.0083,-23.15,TRUE
+"Age",0.14,0.2045,0.0645,46.05,TRUE

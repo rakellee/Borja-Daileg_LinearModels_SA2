@@ -1,0 +1,8 @@
+"Metric","Value"
+"Out-of-Sample Validation RMSE (MPa)","7.4427"
+"Out-of-Sample Validation MAE (MPa)","5.7659"
+"Out-of-Sample Validation R-squared","0.7959"
+"Confirmatory Refit R-squared (n = 515)","0.7993"
+"Confirmatory Refit Adjusted R-squared","0.7974"
+"Confirmatory Refit RSE (MPa)","7.4239"
+"Confirmatory Overall F-statistic (p-value)","405.52 (< 0.0001)"

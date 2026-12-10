@@ -1,0 +1,4 @@
+"Comparison","Df_Added","RSS_Drop","F_stat","p_value"
+"M1 (Linear) vs. M2 (Add Quadratic: Cement^2 + Age^2)",2,19338.14,65.188,"< 0.0001"
+"M2 (Quadratic) vs. M4 (Add Interaction: Cement * Age)",1,890.24,6.062,"0.0141"
+"M2 (Quadratic) vs. M3 (Add Cubic Age^3)",1,15146.33,127.43,"< 0.0001"

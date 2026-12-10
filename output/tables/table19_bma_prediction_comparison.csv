@@ -1,0 +1,6 @@
+"Metric","Value"
+"Training RMSE - Single Best BIC Model (MPa)",6.98587173584231
+"Training RMSE - BMA (MPa)",6.94958816947894
+"Correlation Between BMA & Best BIC Predictions",0.999807225322512
+"Mean Absolute Difference |BMA - Best BIC| (MPa)",0.238197026674136
+"Maximum Absolute Difference |BMA - Best BIC| (MPa)",1.11360210473578

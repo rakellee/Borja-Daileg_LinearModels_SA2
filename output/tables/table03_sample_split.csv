@@ -1,0 +1,4 @@
+"Subsample","n","Proportion","Usage"
+"Training / Exploratory",515,"50.0%","Used in Parts I-VII & IX"
+"Validation / Confirmatory",515,"50.0%","Locked until Part VIII"
+"Total",1030,"100.0%","Complete UCI Dataset"

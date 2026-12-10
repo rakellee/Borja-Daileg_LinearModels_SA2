@@ -1,0 +1,1387 @@
+---
+output:
+  pdf_document:
+    toc: false
+    number_sections: true
+    fig_caption: true
+    highlight: tango
+  html_document:
+    toc: false
+    df_print: paged
+header-includes:
+- \usepackage{booktabs}
+- \usepackage{amsmath}
+- \usepackage{float}
+- \usepackage{geometry}
+- \geometry{margin=1in}
+---
+
+\begin{titlepage}
+    \centering
+    \vspace*{3.0cm}
+    
+    {\Huge \bfseries APM1205 -- Linear Models \par}
+    \vspace{0.8cm}
+    {\huge \bfseries Summative Assessment 2 \par}
+    \vspace{0.5cm}
+    {\LARGE \bfseries Regression Diagnostics, Collinearity, Model Selection, Averaging, Validation, and Polynomial Regression \par}
+    
+    \vspace{4.5cm}
+    
+    {\large \bfseries Submitted by: \par}
+    \vspace{0.3cm}
+    {\Large Borja, Rachelle Erika D. \par}
+    {\Large Daileg, Kristine Arllaine S. \par}
+    
+    \vfill
+    
+    {\large \bfseries Date: December 10, 2026 \par}
+    \vspace*{2.0cm}
+\end{titlepage}
+
+\newpage
+\pagenumbering{roman}
+\setcounter{page}{2}
+
+\tableofcontents
+
+\newpage
+\pagenumbering{arabic}
+\setcounter{page}{3}
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE, fig.pos = "H")
+```
+
+# Research Problem, Dataset Exploration, and Preparation
+
+## Research Problem and Real-World Context
+
+High-performance concrete (HPC) is a foundational structural material whose mechanical integrity depends on complex interactions among hydraulic binders, supplementary cementitious materials, chemical admixtures, water-to-binder ratios, aggregate gradation, and curing duration. In civil and structural engineering, predicting **concrete compressive strength** (measured in megapascals, MPa) accurately from mix-design proportions and curing age is essential for ensuring structural safety, optimizing material costs, and reducing the carbon footprint of Portland cement usage through partial replacement with industrial byproducts such as blast furnace slag and fly ash.
+
+This study conducts an end-to-end linear modeling investigation of the **Concrete Compressive Strength Dataset** from the **UCI Machine Learning Repository** (Yeh, 1998; DOI: `10.24432/C5PK67`; available at the [UCI Repository](https://archive.ics.uci.edu/dataset/165/concrete+compressive+strength)). Across **1,030 experimental concrete specimens**, we evaluate how mixture proportions and curing age govern compressive strength, diagnose violations of classical linear regression assumptions (influential cases, nonlinearity, heteroscedasticity, non-normality, and compositional collinearity), apply systematic model selection and Bayesian Model Averaging (BMA), validate the locked specification on an independent holdout sample, and examine nonlinear curvature and synergy via polynomial response-surface regression.
+
+## Response and Explanatory Variables
+
+The dataset contains **one continuous response variable** and **eight quantitative explanatory variables** with zero missing observations:
+
+- **`Strength` ($Y$, MPa):** Uniaxial compressive strength measured on cylindrical concrete specimens.
+- **`Cement` ($X_1$, $\text{kg/m}^3$):** Primary hydraulic binder; reacts with water (hydration) to form calcium silicate hydrate (C--S--H) gel that drives strength.
+- **`Slag` ($X_2$, $\text{kg/m}^3$):** Blast furnace slag, a latent hydraulic byproduct that enhances long-term strength and durability.
+- **`FlyAsh` ($X_3$, $\text{kg/m}^3$):** Pozzolanic industrial byproduct that improves workability and late-age strength while reducing cement demand.
+- **`Water` ($X_4$, $\text{kg/m}^3$):** Essential for hydration; excess water increases capillary porosity and lowers compressive strength (Abrams' water-to-cement ratio law).
+- **`Superplasticizer` ($X_5$, $\text{kg/m}^3$):** High-range water-reducing chemical admixture that maintains flowability at lower water content.
+- **`CoarseAgg` ($X_6$, $\text{kg/m}^3$) & `FineAgg` ($X_7$, $\text{kg/m}^3$):** Crushed stone/gravel and sand forming the inert structural skeleton occupying most of the $1\text{ m}^3$ mixture volume.
+- **`Age` ($X_8$, days, 1--365):** Curing duration prior to strength testing; hydration proceeds rapidly during early curing (1--28 days) and slows asymptotically thereafter.
+
+## Data Loading, Pre-Selection Sample Split, and Preprocessing
+
+To prevent post-selection (data-snooping) bias during confirmatory inference in Section 8, the 1,030 observations are **randomly partitioned prior to any exploratory visualization, diagnostic testing, or model fitting** into two equal, disjoint subsamples using a fixed random seed (`set.seed(1205)`):
+
+- **Training / Exploratory Subsample ($n_{\text{train}} = 515$, 50%):** Used exclusively for Parts I--VII and Part IX (EDA, initial OLS, diagnostics, respecification, collinearity analysis, all-subsets model selection, BMA, and polynomial modeling).
+- **Validation / Confirmatory Subsample ($n_{\text{val}} = 515$, 50%):** Kept strictly untouched until Part VIII, where the locked specification is evaluated for out-of-sample accuracy and refitted once for valid confirmatory inference.
+
+Preprocessing steps consist of: (1) verifying completeness (0 missing values across all 9 variables); (2) standardizing concise variable names; (3) computing the natural logarithm of curing age (`logAge = log(Age)`) for diagnostic respecification in Part IV (valid because $\text{Age} \ge 1$ day for all specimens); and (4) computing mean-centered predictors (`Cement_c`, `Age_c`) using **training-set means only** to prevent data leakage and reduce nonessential polynomial collinearity in Part IX.
+
+```{r load-data-prep, message=FALSE, warning=FALSE}
+# Load required libraries
+library(tidyverse)
+library(readxl)
+library(knitr)
+library(car)
+library(lmtest)
+library(sandwich)
+
+# Formatting helpers (no '%' or nested backticks inside inline R backticks)
+fmt_p <- function(p) ifelse(p < 0.0001, "< 0.0001", format(round(p, 4), nsmall = 4, scientific = FALSE))
+f1    <- function(x) format(round(x, 1), nsmall = 1, trim = TRUE, scientific = FALSE)
+f2    <- function(x) format(round(x, 2), nsmall = 2, trim = TRUE, scientific = FALSE)
+f3    <- function(x) format(round(x, 3), nsmall = 3, trim = TRUE, scientific = FALSE)
+f4    <- function(x) format(round(x, 4), nsmall = 4, trim = TRUE, scientific = FALSE)
+fs4   <- function(x) paste0(ifelse(x >= 0, "+ ", "- "), f4(abs(x)))
+fpct1 <- function(x) paste0(f1(100 * x), "%")
+fpct2 <- function(x) paste0(f2(100 * x), "%")
+fp_eq <- function(p) ifelse(p < 0.0001, "< 0.0001", paste("=", f4(p)))
+
+# Load from local compiled Excel dataset if present; otherwise download from UCI into tempdir()
+dataset_candidates <- c(
+  file.path("data", "Concrete_Compressive_Strength_Dataset.xlsx"),
+  file.path(path.expand("~"), "Downloads", "SA2", "data", "Concrete_Compressive_Strength_Dataset.xlsx"),
+  file.path(path.expand("~"), "Downloads", "FA7", "data", "Concrete_Compressive_Strength_Dataset.xlsx")
+)
+local_xlsx <- dataset_candidates[file.exists(dataset_candidates)][1]
+
+if (!is.na(local_xlsx)) {
+  sheets       <- excel_sheets(local_xlsx)
+  target_sheet <- if ("Full_Dataset" %in% sheets) "Full_Dataset" else 1
+  raw_df       <- read_excel(local_xlsx, sheet = target_sheet)
+  concrete     <- as.data.frame(raw_df)[, 1:9]
+} else {
+  uci_zip_url <- paste0(
+    "https://", "archive.ics.uci.edu",
+    "/static/public/165/concrete+compressive+strength.zip"
+  )
+  zip_temp <- tempfile(fileext = ".zip")
+  tmp_dir  <- tempdir()
+  download.file(uci_zip_url, destfile = zip_temp, mode = "wb", quiet = TRUE)
+  unzip(zip_temp, files = "Concrete_Data.xls", exdir = tmp_dir)
+  raw_df <- read_excel(file.path(tmp_dir, "Concrete_Data.xls"))
+  unlink(c(zip_temp, file.path(tmp_dir, "Concrete_Data.xls")))
+  concrete <- as.data.frame(raw_df)[, 1:9]
+}
+
+colnames(concrete) <- c(
+  "Cement", "Slag", "FlyAsh", "Water",
+  "Superplasticizer", "CoarseAgg", "FineAgg", "Age", "Strength"
+)
+
+predictors <- c(
+  "Cement", "Slag", "FlyAsh", "Water",
+  "Superplasticizer", "CoarseAgg", "FineAgg", "Age"
+)
+pred_abbr <- c(
+  Cement = "Cem", Slag = "Slag", FlyAsh = "FA", Water = "Wat",
+  Superplasticizer = "SP", CoarseAgg = "CA", FineAgg = "FAg", Age = "Age"
+)
+
+# Pre-selection 50/50 random split (fixed seed = 1205 for reproducibility)
+set.seed(1205)
+n_total   <- nrow(concrete)
+train_idx <- sample(seq_len(n_total), size = floor(0.5 * n_total), replace = FALSE)
+
+train_data <- concrete[train_idx, ]
+val_data   <- concrete[-train_idx, ]
+n_train    <- nrow(train_data)
+n_val      <- nrow(val_data)
+
+# Derived variables using training-set means only (zero data leakage)
+mean_cement_tr <- mean(train_data$Cement)
+mean_age_tr    <- mean(train_data$Age)
+
+train_data <- train_data %>%
+  mutate(
+    logAge   = log(Age),
+    Cement_c = Cement - mean_cement_tr,
+    Age_c    = Age - mean_age_tr
+  )
+
+val_data <- val_data %>%
+  mutate(
+    logAge   = log(Age),
+    Cement_c = Cement - mean_cement_tr,
+    Age_c    = Age - mean_age_tr
+  )
+```
+
+```{r tables-part1}
+model_components <- data.frame(
+  Code = c(
+    "Strength (Y)", "Cement (X1)", "Slag (X2)", "FlyAsh (X3)",
+    "Water (X4)", "Superplasticizer (X5)", "CoarseAgg (X6)",
+    "FineAgg (X7)", "Age (X8)"
+  ),
+  Original = c(
+    "Concrete compressive strength", "Cement (component 1)",
+    "Blast Furnace Slag (component 2)", "Fly Ash (component 3)",
+    "Water (component 4)", "Superplasticizer (component 5)",
+    "Coarse Aggregate (component 6)", "Fine Aggregate (component 7)",
+    "Age"
+  ),
+  Role  = c("Response", rep("Explanatory", 8)),
+  Units = c("MPa", rep("kg/m^3", 7), "Days (1--365)")
+)
+
+knitr::kable(
+  model_components,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "l", "l", "l"),
+  col.names = c("Variable (Code)", "Original UCI Name", "Role", "Units"),
+  caption = "Variables Included in the Concrete Compressive Strength Dataset (N = 1,030)"
+)
+
+desc_stats <- train_data %>%
+  select(all_of(colnames(concrete))) %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "Value") %>%
+  group_by(Variable) %>%
+  summarise(
+    Missing  = sum(is.na(Value)),
+    Zero_Pct = round(100 * mean(Value == 0), 1),
+    Mean     = mean(Value),
+    SD       = sd(Value),
+    Min      = min(Value),
+    Median   = median(Value),
+    Max      = max(Value),
+    .groups  = "drop"
+  ) %>%
+  mutate(Variable = factor(Variable, levels = colnames(concrete))) %>%
+  arrange(Variable)
+
+knitr::kable(
+  desc_stats,
+  digits = 2,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "c", "r", "r", "r", "r", "r", "r"),
+  col.names = c("Variable", "Missing", "Zero %", "Mean", "SD", "Min", "Median", "Max"),
+  caption = "Descriptive Statistics and Zero Proportions (Training Subsample, n = 515)"
+)
+
+split_summary <- data.frame(
+  Subsample = c("Training / Exploratory", "Validation / Confirmatory", "Total"),
+  Count     = c(n_train, n_val, n_total),
+  Percent   = fpct1(c(n_train, n_val, n_total) / n_total),
+  Status    = c("Used in Parts I--VII & IX", "Untouched until Part VIII", "Complete UCI Dataset")
+)
+
+knitr::kable(
+  split_summary,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "c", "c", "l"),
+  col.names = c("Subsample", "n", "Proportion", "Role in Analysis"),
+  caption = "Pre-Selection Random Sample Split Summary (Seed = 1205)"
+)
+```
+
+## Exploratory Visualizations and Distributional Assessment
+
+```{r eda-scatter-all, fig.width=7.5, fig.height=5.2, fig.cap="Compressive Strength vs. All Eight Explanatory Variables (Training Subsample)"}
+train_long <- train_data %>%
+  pivot_longer(cols = all_of(predictors), names_to = "Predictor", values_to = "Value") %>%
+  mutate(Predictor = factor(Predictor, levels = predictors))
+
+ggplot(train_long, aes(x = Value, y = Strength)) +
+  geom_point(alpha = 0.35, size = 1.1, color = "#2c7bb6") +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = "#d7191c", linewidth = 0.8) +
+  geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = "#1b9e77", linetype = "dashed", linewidth = 0.8) +
+  facet_wrap(~ Predictor, scales = "free_x", ncol = 4) +
+  theme_minimal(base_size = 10) +
+  labs(
+    title = "Strength vs. Each Explanatory Variable (Red: Linear Fit; Green Dashed: LOESS)",
+    x = "Predictor Value",
+    y = "Compressive Strength (MPa)"
+  )
+```
+
+```{r corr-heatmap, fig.width=7.2, fig.height=4.8, fig.cap="Pairwise Pearson Correlation Matrix of Concrete Variables (Training Subsample)"}
+cor_mat <- cor(train_data[, colnames(concrete)])
+cor_df  <- as.data.frame(as.table(cor_mat))
+colnames(cor_df) <- c("Var1", "Var2", "Correlation")
+
+ggplot(cor_df, aes(x = Var1, y = Var2, fill = Correlation)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = f2(Correlation)), size = 3.0) +
+  scale_fill_gradient2(low = "#2c7bb6", mid = "white", high = "#d7191c", midpoint = 0, limits = c(-1, 1)) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), axis.title = element_blank()) +
+  labs(fill = "r", title = "Correlation Matrix of Concrete Mixture Variables (Training Subsample)")
+```
+
+The training subsample ($n = `r n_train`$) has `r sum(is.na(concrete))` missing values and reveals three substantive structural features:
+
+1. **Zero-Inflation in Optional Admixtures:** `Slag`, `FlyAsh`, and `Superplasticizer` contain large proportions of exact zeros (`r desc_stats$Zero_Pct[desc_stats$Variable == "Slag"]`%, `r desc_stats$Zero_Pct[desc_stats$Variable == "FlyAsh"]`%, and `r desc_stats$Zero_Pct[desc_stats$Variable == "Superplasticizer"]`%, respectively) because these supplementary materials are intentionally omitted from standard Portland-cement mixes. These zeros are physically valid mixture designs, not data errors.
+2. **Pronounced Nonlinearity in Curing Age:** While `Cement` and `Superplasticizer` show positive linear trends and `Water` shows a negative trend, the LOESS curve for `Age` rises steeply between 1 and 28 days before flattening out at 90--365 days, signaling strong concave nonlinearity.
+3. **Compositional Correlations Among Predictors:** Because ingredients compete for a fixed $1\text{ m}^3$ volume, `Water` correlates negatively with `Superplasticizer` ($r = `r f2(cor_mat["Water", "Superplasticizer"])`$) and `FineAgg` ($r = `r f2(cor_mat["Water", "FineAgg"])`$), motivating formal collinearity diagnostics in Part V.
+
+# Initial Linear Regression Model
+
+## Model Specification and OLS Estimation
+
+We first fit a full main-effect multiple linear regression model via Ordinary Least Squares (OLS) on the training subsample ($n = 515$):
+
+$$\text{Strength}_i = \beta_0 + \beta_1 \text{Cement}_i + \beta_2 \text{Slag}_i + \beta_3 \text{FlyAsh}_i + \beta_4 \text{Water}_i + \beta_5 \text{Superplasticizer}_i + \beta_6 \text{CoarseAgg}_i + \beta_7 \text{FineAgg}_i + \beta_8 \text{Age}_i + \varepsilon_i$$
+
+where $\varepsilon_i \stackrel{\text{i.i.d.}}{\sim} \mathcal{N}(0, \sigma^2)$.
+
+```{r initial-ols}
+init_model <- lm(
+  Strength ~ Cement + Slag + FlyAsh + Water +
+    Superplasticizer + CoarseAgg + FineAgg + Age,
+  data = train_data
+)
+init_sum  <- summary(init_model)
+init_coef <- coef(init_sum)
+init_ci   <- confint(init_model, level = 0.95)
+f_init    <- init_sum$fstatistic
+p_init    <- pf(f_init[1], f_init[2], f_init[3], lower.tail = FALSE)
+b0        <- coef(init_model)
+
+init_coef_tbl <- data.frame(
+  Term       = rownames(init_coef),
+  Estimate   = round(init_coef[, 1], 4),
+  Std_Error  = round(init_coef[, 2], 4),
+  CI_95_Low  = round(init_ci[, 1], 4),
+  CI_95_High = round(init_ci[, 2], 4),
+  t_value    = round(init_coef[, 3], 3),
+  p_value    = fmt_p(init_coef[, 4]),
+  row.names  = NULL
+)
+
+knitr::kable(
+  init_coef_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "r", "r"),
+  col.names = c("Term", "Estimate", "Std. Error", "95% CI Low", "95% CI High", "t-value", "p-value"),
+  caption = "Initial OLS Parameter Estimates (Training Subsample, n = 515)"
+)
+
+init_fit_tbl <- data.frame(
+  Metric = c(
+    "Multiple R-squared",
+    "Adjusted R-squared",
+    "Residual Standard Error (MPa)",
+    "Residual Degrees of Freedom",
+    "Overall F-statistic",
+    "Overall F p-value"
+  ),
+  Value = c(
+    f4(init_sum$r.squared),
+    f4(init_sum$adj.r.squared),
+    f4(init_sum$sigma),
+    as.character(init_sum$df[2]),
+    paste0(f2(f_init[1]), " (df1 = ", f_init[2], ", df2 = ", f_init[3], ")"),
+    fmt_p(p_init)
+  )
+)
+
+knitr::kable(
+  init_fit_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r"),
+  col.names = c("Goodness-of-Fit Metric", "Value"),
+  caption = "Overall Fit Summary of the Initial Multiple Linear Regression Model"
+)
+```
+
+## Estimated Regression Equation and Substantive Interpretation
+
+The estimated initial OLS regression equation on the training subsample is:
+
+$$ \begin{aligned} \widehat{\text{Strength}} &= `r f4(b0[1])` `r fs4(b0[2])`\,\text{Cement} `r fs4(b0[3])`\,\text{Slag} `r fs4(b0[4])`\,\text{FlyAsh} `r fs4(b0[5])`\,\text{Water} \\ &\quad `r fs4(b0[6])`\,\text{Superplasticizer} `r fs4(b0[7])`\,\text{CoarseAgg} `r fs4(b0[8])`\,\text{FineAgg} `r fs4(b0[9])`\,\text{Age}. \end{aligned} $$
+
+- **Overall Model Fit:** The initial model is highly significant overall ($F(`r f_init[2]`, `r f_init[3]`) = `r f2(f_init[1])`$, $p `r fp_eq(p_init)`$) and explains **`r fpct2(init_sum$r.squared)`** of the variance in compressive strength ($R^2 = `r f4(init_sum$r.squared)`$, Adjusted $R^2 = `r f4(init_sum$adj.r.squared)`$), with a residual standard error of **`r f4(init_sum$sigma)` MPa**.
+- **Contextual Interpretation of Slopes:** Holding all other mixture ingredients constant, each additional $10\text{ kg/m}^3$ of `Cement`, `Slag`, or `FlyAsh` increases expected compressive strength by **`r f2(10 * b0["Cement"])` MPa**, **`r f2(10 * b0["Slag"])` MPa**, and **`r f2(10 * b0["FlyAsh"])` MPa**, respectively, consistent with binder hydration physics. Conversely, each additional $10\text{ kg/m}^3$ of `Water` reduces expected strength by **`r f2(abs(10 * b0["Water"]))` MPa**, reflecting Abrams' water-to-cement ratio law. Each additional curing day (`Age`) is linearly associated with **`r f4(b0["Age"])` MPa** higher strength.
+- **Limitations of the Initial Specification:** Leaving `r fpct1(1 - init_sum$r.squared)` of variance unexplained with an RSE above $10\text{ MPa}$ suggests functional misspecification---most notably forcing a constant daily slope on `Age` across 1--365 days despite logarithmic hydration kinetics.
+
+# Diagnostics I: Unusual and Influential Observations
+
+We evaluate unusual and influential observations in the initial OLS model ($n = 515$, $p = 9$ parameters) using externally studentized residuals ($t_i$), leverage hat-values ($h_{ii}$), Cook's distance ($D_i$), $\text{DFFITS}_i$, and $\text{DFBETAS}_{ij}$.
+
+```{r diag1-influence}
+p_params   <- length(coef(init_model))
+stud_resid <- rstudent(init_model)
+hat_vals   <- hatvalues(init_model)
+cooks_d    <- cooks.distance(init_model)
+dffits_val <- dffits(init_model)
+dfbetas_m  <- dfbetas(init_model)
+
+bonf_crit  <- qt(1 - 0.05 / (2 * n_train), df = n_train - p_params - 1)
+lev_2p     <- 2 * p_params / n_train
+lev_3p     <- 3 * p_params / n_train
+cook_4n    <- 4 / n_train
+dffits_cut <- 2 * sqrt(p_params / n_train)
+dfbeta_cut <- 2 / sqrt(n_train)
+
+diag1_summary <- data.frame(
+  Measure = c(
+    "Externally Studentized Residuals |t_i| > 3",
+    "Bonferroni Outlier Cutoff |t_i| > t_{0.05/(2n)}",
+    "Moderate Leverage h_ii > 2p/n",
+    "High Leverage h_ii > 3p/n",
+    "Cook's Distance D_i > 4/n",
+    "Cook's Distance D_i > 0.5 (Major Influence)",
+    "DFFITS |DFFITS_i| > 2*sqrt(p/n)",
+    "Any |DFBETAS_ij| > 2/sqrt(n)"
+  ),
+  Threshold = c(
+    "3.0000", f4(bonf_crit), f4(lev_2p),
+    f4(lev_3p), f4(cook_4n), "0.5000",
+    f4(dffits_cut), f4(dfbeta_cut)
+  ),
+  Count = c(
+    sum(abs(stud_resid) > 3), sum(abs(stud_resid) > bonf_crit),
+    sum(hat_vals > lev_2p), sum(hat_vals > lev_3p),
+    sum(cooks_d > cook_4n), sum(cooks_d > 0.5),
+    sum(abs(dffits_val) > dffits_cut), sum(apply(abs(dfbetas_m) > dfbeta_cut, 1, any))
+  ),
+  Pct = fpct2(c(
+    sum(abs(stud_resid) > 3), sum(abs(stud_resid) > bonf_crit),
+    sum(hat_vals > lev_2p), sum(hat_vals > lev_3p),
+    sum(cooks_d > cook_4n), sum(cooks_d > 0.5),
+    sum(abs(dffits_val) > dffits_cut), sum(apply(abs(dfbetas_m) > dfbeta_cut, 1, any))
+  ) / n_train)
+)
+
+knitr::kable(
+  diag1_summary,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "c", "r"),
+  col.names = c("Diagnostic Measure", "Threshold", "Flagged", "% of Train"),
+  caption = "Summary of Outlier, Leverage, and Influence Diagnostics (Initial OLS Model, n = 515)"
+)
+
+diag_df <- data.frame(
+  Train_Row  = seq_len(n_train),
+  Orig_ID    = train_idx,
+  Strength   = train_data$Strength,
+  Fitted     = round(fitted(init_model), 2),
+  Stud_Resid = round(stud_resid, 3),
+  Leverage   = round(hat_vals, 4),
+  Cooks_D    = round(cooks_d, 5),
+  DFFITS     = round(dffits_val, 3),
+  Max_DFBETA = round(apply(abs(dfbetas_m), 1, max), 3)
+)
+
+top_cooks <- diag_df %>%
+  arrange(desc(Cooks_D)) %>%
+  slice_head(n = 10)
+
+knitr::kable(
+  top_cooks,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("c", "c", "r", "r", "r", "r", "r", "r", "r"),
+  col.names = c("Row", "Orig ID", "Y", "Fitted", "t_i", "h_ii", "Cook's D", "DFFITS", "Max |DFBETA|"),
+  caption = "Top 10 Most Influential Observations Ranked by Cook's Distance"
+)
+```
+
+```{r diag1-plots, fig.width=7.5, fig.height=5.6, fig.cap="Outlier, Leverage, Cook's Distance, and Influence Bubble Diagnostics (Initial Model)"}
+par(mfrow = c(2, 2), mar = c(4.1, 4.1, 2.5, 1.0))
+
+plot(seq_len(n_train), stud_resid, pch = 19, cex = 0.65, col = adjustcolor("#2c7bb6", 0.55),
+     xlab = "Training Index", ylab = "Studentized Residual", main = "Externally Studentized Residuals")
+abline(h = c(-3, 0, 3), col = c("#d7191c", "gray40", "#d7191c"), lty = c(2, 1, 2), lwd = 1.4)
+
+plot(seq_len(n_train), hat_vals, pch = 19, cex = 0.65, col = adjustcolor("#2c7bb6", 0.55),
+     xlab = "Training Index", ylab = "Hat Value (h_ii)", main = "Leverage Values")
+abline(h = c(lev_2p, lev_3p), col = c("#fdae61", "#d7191c"), lty = 2, lwd = 1.5)
+legend("topright", legend = c("2p/n", "3p/n"), col = c("#fdae61", "#d7191c"), lty = 2, lwd = 1.5, bty = "n", cex = 0.85)
+
+plot(seq_len(n_train), cooks_d, type = "h", col = "#2c7bb6", lwd = 1.1,
+     xlab = "Training Index", ylab = "Cook's Distance", main = "Cook's Distance (4/n Cutoff)")
+abline(h = cook_4n, col = "#d7191c", lty = 2, lwd = 1.5)
+
+symbols(hat_vals, stud_resid, circles = sqrt(cooks_d), inches = 0.18,
+        fg = "#2c7bb6", bg = adjustcolor("#2c7bb6", 0.35),
+        xlab = "Leverage (h_ii)", ylab = "Studentized Residual", main = "Influence Bubble Plot")
+abline(h = c(-2, 0, 2), v = c(lev_2p, lev_3p), col = "gray60", lty = 3)
+
+par(mfrow = c(1, 1))
+```
+
+## Sensitivity Comparison With vs. Without Influential Observations
+
+```{r diag1-sensitivity}
+keep_non_infl <- which(cooks_d <= cook_4n)
+init_no_infl  <- lm(
+  Strength ~ Cement + Slag + FlyAsh + Water +
+    Superplasticizer + CoarseAgg + FineAgg + Age,
+  data = train_data[keep_non_infl, ]
+)
+coef_full_v <- coef(init_model)
+coef_trim_v <- coef(init_no_infl)
+pct_change  <- ifelse(abs(coef_full_v) > 1e-8, 100 * (coef_trim_v - coef_full_v) / abs(coef_full_v), NA)
+
+infl_sens_tbl <- data.frame(
+  Term           = names(coef_full_v),
+  Full_Train_Est = round(coef_full_v, 4),
+  Trimmed_Est    = round(coef_trim_v, 4),
+  Abs_Diff       = round(coef_trim_v - coef_full_v, 4),
+  Pct_Change     = round(pct_change, 2),
+  Same_Sign      = ifelse(sign(coef_full_v) == sign(coef_trim_v), "Yes", "No"),
+  row.names      = NULL
+)
+
+knitr::kable(
+  infl_sens_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "c"),
+  col.names = c("Term", "Full Est. (n=515)", paste0("Trimmed Est. (n=", length(keep_non_infl), ")"), "Diff", "% Change", "Same Sign"),
+  caption = "Sensitivity of OLS Estimates With vs. Without Observations Exceeding Cook's D > 4/n"
+)
+```
+
+**Interpretation and Retention Decision:** Exactly **`r sum(abs(stud_resid) > bonf_crit)`** observation(s) exceed the Bonferroni outlier cutoff ($\vert{}t_i\vert{} > `r f2(bonf_crit)`$), and **zero** observations exceed the major-influence threshold ($D_i > 0.5$; maximum $D_i = `r f4(max(cooks_d))`$). Although `r sum(cooks_d > cook_4n)` specimens exceed the conservative screening rule $D_i > 4/n = `r f4(cook_4n)`$, inspecting the top-ranked cases shows they are predominantly **extreme-age (180--365 day) or high-superplasticizer concrete mixes** where a purely linear `Age` term systematically over- or under-predicts strength. Removing them changes the `Age` slope noticeably without altering the signs of the core binder/water effects, and deleting valid experimental mixes would artificially truncate the domain of curing ages. Accordingly, **all 515 training observations are retained**, and we address the root cause---functional nonlinearity in `Age`---in Part IV.
+
+# Diagnostics II: Non-Normality, Nonconstant Error Variance, and Nonlinearity
+
+## Classical Assumption Diagnostics and Component-Plus-Residual (CR) Plots
+
+```{r diag2-initial-plots, fig.width=7.5, fig.height=5.6, fig.cap="Classical Residual Diagnostics for the Initial Linear Model (Training Subsample)"}
+res_init     <- residuals(init_model)
+fit_init     <- fitted(init_model)
+std_res_init <- rstandard(init_model)
+
+sw_init    <- shapiro.test(res_init)
+bp_init    <- lmtest::bptest(init_model)
+reset_init <- lmtest::resettest(init_model, power = 2:3, type = "fitted")
+
+par(mfrow = c(2, 2), mar = c(4.1, 4.1, 2.5, 1.0))
+
+plot(fit_init, res_init, pch = 19, cex = 0.65, col = adjustcolor("#2c7bb6", 0.5),
+     xlab = "Fitted Values (MPa)", ylab = "Residuals (MPa)", main = "Residuals vs. Fitted")
+abline(h = 0, col = "#d7191c", lty = 2, lwd = 1.5)
+lines(lowess(fit_init, res_init), col = "#1b9e77", lwd = 2)
+
+qqnorm(res_init, pch = 19, cex = 0.65, col = adjustcolor("#2c7bb6", 0.5), main = "Normal Q-Q Plot")
+qqline(res_init, col = "#d7191c", lwd = 1.8)
+
+plot(fit_init, sqrt(abs(std_res_init)), pch = 19, cex = 0.65, col = adjustcolor("#2c7bb6", 0.5),
+     xlab = "Fitted Values (MPa)", ylab = expression(sqrt("|Standardized Residuals|")),
+     main = "Scale-Location (Spread-Level) Plot")
+lines(lowess(fit_init, sqrt(abs(std_res_init))), col = "#d7191c", lwd = 2)
+
+hist(res_init, breaks = 25, probability = TRUE, col = adjustcolor("#2c7bb6", 0.6), border = "white",
+     xlab = "Residuals (MPa)", main = "Residual Distribution vs. Normal Curve")
+curve(dnorm(x, mean = mean(res_init), sd = sd(res_init)), add = TRUE, col = "#d7191c", lwd = 2)
+
+par(mfrow = c(1, 1))
+```
+
+```{r diag2-cr-plots, fig.width=7.5, fig.height=4.8, fig.cap="Component-Plus-Residual (CR) Plots for All Eight Explanatory Variables (Initial Linear Model)"}
+car::crPlots(
+  init_model,
+  layout  = c(2, 4),
+  pch     = 19,
+  cex     = 0.55,
+  col     = adjustcolor("#2c7bb6", 0.45),
+  regLine = list(col = "#d7191c", lwd = 1.8),
+  smooth  = list(col.smooth = "#1b9e77", col.spread = NA, lwd.smooth = 1.8),
+  main    = "Component-Plus-Residual (CR) Plots: Initial Linear Model"
+)
+```
+
+The initial diagnostics reveal clear, actionable violations:
+
+- **Nonlinearity:** The Residuals-vs.-Fitted LOESS curve displays an arch-shaped pattern, confirmed by Ramsey's RESET test ($F = `r f2(reset_init$statistic)`$, $p `r fp_eq(reset_init$p.value)`$). The CR plots pinpoint **`Age`** as the primary source of misspecification: the green partial-residual smoother rises steeply at early curing ages and bends sharply downward relative to the straight red OLS line at 180--365 days.
+- **Heteroscedasticity:** The Scale-Location plot trends upward across fitted values, confirmed by the Breusch--Pagan test ($\text{BP} = `r f2(bp_init$statistic)`$, $p `r fp_eq(bp_init$p.value)`$).
+- **Normality:** The Normal Q-Q plot and histogram show mild heavy-tail departure (Shapiro--Wilk $W = `r f4(sw_init$statistic)`$, $p = `r fmt_p(sw_init$p.value)`$).
+
+## Remedial Respecification (`log(Age)`) and HC3 Robust Standard Errors
+
+Guided directly by the CR plot and concrete hydration kinetics (strength grows approximately linearly with $\ln(\text{Age})$), we respecify the model by replacing `Age` with `logAge = log(Age)`. To guard inference against any remaining heteroscedasticity, we also compute **HC3 heteroscedasticity-consistent standard errors** (`sandwich::vcovHC`).
+
+```{r diag2-remedial}
+logage_model <- lm(
+  Strength ~ Cement + Slag + FlyAsh + Water +
+    Superplasticizer + CoarseAgg + FineAgg + logAge,
+  data = train_data
+)
+logage_sum   <- summary(logage_model)
+res_logage   <- residuals(logage_model)
+fit_logage   <- fitted(logage_model)
+sw_logage    <- shapiro.test(res_logage)
+bp_logage    <- lmtest::bptest(logage_model)
+reset_logage <- lmtest::resettest(logage_model, power = 2:3, type = "fitted")
+
+diag_comp_tbl <- data.frame(
+  Metric_or_Test = c(
+    "Multiple R-squared",
+    "Adjusted R-squared",
+    "Residual Standard Error (MPa)",
+    "AIC",
+    "BIC",
+    "Shapiro-Wilk Normality W (p-value)",
+    "Breusch-Pagan Heteroscedasticity BP (p-value)",
+    "Ramsey RESET Nonlinearity F (p-value)"
+  ),
+  Initial_Linear_Age = c(
+    f4(init_sum$r.squared),
+    f4(init_sum$adj.r.squared),
+    f4(init_sum$sigma),
+    f2(AIC(init_model)),
+    f2(BIC(init_model)),
+    paste0(f4(sw_init$statistic), " (", fmt_p(sw_init$p.value), ")"),
+    paste0(f2(bp_init$statistic), " (", fmt_p(bp_init$p.value), ")"),
+    paste0(f2(reset_init$statistic), " (", fmt_p(reset_init$p.value), ")")
+  ),
+  Respecified_logAge = c(
+    f4(logage_sum$r.squared),
+    f4(logage_sum$adj.r.squared),
+    f4(logage_sum$sigma),
+    f2(AIC(logage_model)),
+    f2(BIC(logage_model)),
+    paste0(f4(sw_logage$statistic), " (", fmt_p(sw_logage$p.value), ")"),
+    paste0(f2(bp_logage$statistic), " (", fmt_p(bp_logage$p.value), ")"),
+    paste0(f2(reset_logage$statistic), " (", fmt_p(reset_logage$p.value), ")")
+  )
+)
+
+knitr::kable(
+  diag_comp_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r"),
+  col.names = c("Diagnostic Metric / Test", "Initial (Linear Age)", "Respecified (log(Age))"),
+  caption = "Comparison of Model Adequacy Before vs. After log(Age) Respecification"
+)
+
+hc3_cov  <- sandwich::vcovHC(logage_model, type = "HC3")
+hc3_test <- lmtest::coeftest(logage_model, vcov. = hc3_cov)
+ols_c    <- coef(logage_sum)
+
+hc3_tbl <- data.frame(
+  Term      = rownames(ols_c),
+  Estimate  = round(ols_c[, 1], 4),
+  OLS_SE    = round(ols_c[, 2], 4),
+  OLS_p     = fmt_p(ols_c[, 4]),
+  HC3_SE    = round(hc3_test[, 2], 4),
+  HC3_t     = round(hc3_test[, 3], 3),
+  HC3_p     = fmt_p(hc3_test[, 4]),
+  row.names = NULL
+)
+
+knitr::kable(
+  hc3_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "r", "r"),
+  col.names = c("Term", "Estimate", "OLS SE", "OLS p", "HC3 SE", "HC3 t", "HC3 p"),
+  caption = "Conventional OLS vs. Heteroscedasticity-Consistent (HC3) Standard Errors (log(Age) Model)"
+)
+```
+
+```{r diag2-before-after, fig.width=7.5, fig.height=5.4, fig.cap="Before vs. After Respecification: Residuals vs. Fitted and Normal Q-Q Plots"}
+par(mfrow = c(2, 2), mar = c(4.1, 4.1, 2.5, 1.0))
+
+plot(fit_init, res_init, pch = 19, cex = 0.6, col = adjustcolor("#d7191c", 0.5),
+     xlab = "Fitted Values (MPa)", ylab = "Residuals (MPa)", main = "Before: Residuals vs. Fitted (Linear Age)")
+abline(h = 0, lty = 2)
+lines(lowess(fit_init, res_init), col = "#2c7bb6", lwd = 2)
+
+plot(fit_logage, res_logage, pch = 19, cex = 0.6, col = adjustcolor("#1b9e77", 0.5),
+     xlab = "Fitted Values (MPa)", ylab = "Residuals (MPa)", main = "After: Residuals vs. Fitted (log(Age))")
+abline(h = 0, lty = 2)
+lines(lowess(fit_logage, res_logage), col = "#2c7bb6", lwd = 2)
+
+qqnorm(res_init, pch = 19, cex = 0.6, col = adjustcolor("#d7191c", 0.5), main = "Before: Normal Q-Q (Linear Age)")
+qqline(res_init, col = "#2c7bb6", lwd = 1.8)
+
+qqnorm(res_logage, pch = 19, cex = 0.6, col = adjustcolor("#1b9e77", 0.5), main = "After: Normal Q-Q (log(Age))")
+qqline(res_logage, col = "#2c7bb6", lwd = 1.8)
+
+par(mfrow = c(1, 1))
+```
+
+**Improvement Assessment:** Replacing `Age` with `log(Age)` produces a dramatic structural improvement: $R^2$ jumps from **`r f4(init_sum$r.squared)`** to **`r f4(logage_sum$r.squared)`**, RSE drops from **`r f4(init_sum$sigma)` MPa** to **`r f4(logage_sum$sigma)` MPa**, and BIC improves by **`r f1(BIC(init_model) - BIC(logage_model))`** points. Both residual curvature and Q-Q tail departures tighten substantially. Because the Breusch--Pagan test still indicates mild residual heteroscedasticity, comparing conventional OLS SEs against HC3 robust SEs confirms that every statistically significant predictor under OLS remains highly significant under HC3.
+
+# Diagnostics III: Collinearity
+
+We assess multicollinearity among the eight predictors using the correlation matrix (Part I), Variance Inflation Factors ($\text{VIF}_j = 1 / (1 - R^2_j)$), eigenvalues, condition indices ($\kappa_j = \sqrt{\lambda_{\max}/\lambda_j}$), and Variance-Decomposition Proportions (VDP) of the standardized predictor matrix.
+
+```{r diag3-collinearity}
+vif_init   <- car::vif(init_model)
+vif_logage <- car::vif(logage_model)
+
+X_scaled <- scale(model.matrix(logage_model)[, -1], center = TRUE, scale = TRUE)
+svd_X    <- svd(X_scaled)
+eigen_v  <- svd_X$d^2
+cond_idx <- sqrt(max(eigen_v) / eigen_v)
+cond_num <- max(cond_idx)
+
+Phi     <- sweep(svd_X$v^2, 2, eigen_v, "/")
+vdp_mat <- prop.table(Phi, margin = 1)
+rownames(vdp_mat) <- c("Cem", "Slag", "FA", "Wat", "SP", "CA", "FAg", "logAge")
+
+vif_tbl <- data.frame(
+  Predictor = c(predictors[1:7], "Age / log(Age)"),
+  VIF_Lin   = round(as.numeric(vif_init), 3),
+  VIF_Log   = round(as.numeric(vif_logage), 3),
+  Tol_Log   = round(1 / as.numeric(vif_logage), 4),
+  R2_Others = round(1 - 1 / as.numeric(vif_logage), 4),
+  Status    = ifelse(as.numeric(vif_logage) >= 10, "Serious (>= 10)",
+                     ifelse(as.numeric(vif_logage) >= 5, "Moderate (5--10)", "Acceptable (< 5)"))
+)
+
+knitr::kable(
+  vif_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "l"),
+  col.names = c("Predictor", "VIF (Linear)", "VIF (logAge)", "Tolerance", "R2 w/ Others", "Assessment"),
+  caption = "Variance Inflation Factors (VIF) and Tolerance Across Explanatory Variables"
+)
+
+cond_tbl <- cbind(
+  data.frame(
+    Comp  = paste0("PC", seq_along(eigen_v)),
+    Eigen = round(eigen_v, 3),
+    CI    = round(cond_idx, 2)
+  ),
+  round(t(vdp_mat), 3)
+)
+
+knitr::kable(
+  cond_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", rep("r", 8)),
+  caption = paste0("Eigenvalues, Condition Indices (Max Condition Number = ", f2(cond_num), "), and Variance-Decomposition Proportions")
+)
+```
+
+**Interpretation and Remedies:**
+
+- **Compositional Volume Multicollinearity:** Seven mixture ingredients (`Cement`, `Slag`, `FlyAsh`, `Water`, `Superplasticizer`, `CoarseAgg`, `FineAgg`) sum approximately to a fixed $1\text{ m}^3$ unit volume of concrete. Consequently, `Cement`, `Slag`, `FlyAsh`, `Water`, `CoarseAgg`, and `FineAgg` exhibit moderate-to-high VIFs (`r f2(min(vif_logage[c(1:4,6:7)]))` to `r f2(max(vif_logage[c(1:4,6:7)]))`), and the largest condition index is **$\kappa = `r f2(cond_num)`$**, with high Variance-Decomposition Proportions concentrated across the mixture volume components on the smallest principal component (`PC8`). By contrast, `logAge` is nearly orthogonal to mixture proportions ($\text{VIF} = `r f2(vif_logage["logAge"])`$).
+- **Statistical Consequences:** Collinearity does not bias OLS estimates, but it inflates standard errors, widens 95% confidence intervals, and can destabilize marginal slopes or cause apparent sign reversals when highly correlated aggregates are entered simultaneously.
+- **Remedial Strategy:** Rather than arbitrarily deleting predictors by hand, we use systematic subset selection (Part VI) and BIC-based Bayesian Model Averaging (Part VII) to eliminate redundant volume-constrained aggregate terms (`CoarseAgg`, `FineAgg`) when they add variance without improving out-of-sample fit.
+
+# Model Selection
+
+## Candidate Model Families and All-Subsets Enumeration
+
+To balance goodness of fit against model complexity without relying on sequential $p$-value elimination or raw $R^2$, we enumerate all $2^8 = 256$ possible subsets (including the intercept-only model, $k = 0$) in both the initial **Linear-Age** family and the diagnostically respecified **`log(Age)`** family, comparing **Adjusted $R^2$**, **Mallows' $C_p$**, exact **LOOCV ($\text{PRESS}/n$)**, **10-Fold CV MSE**, **Generalized Cross-Validation (GCV)**, **AIC**, **$\text{AIC}_c$**, and **BIC**.
+
+```{r model-selection}
+predictors_log <- c(
+  "Cement", "Slag", "FlyAsh", "Water",
+  "Superplasticizer", "CoarseAgg", "FineAgg", "logAge"
+)
+pred_abbr_log <- c(
+  Cement = "Cem", Slag = "Slag", FlyAsh = "FA", Water = "Wat",
+  Superplasticizer = "SP", CoarseAgg = "CA", FineAgg = "FAg", logAge = "logAge"
+)
+
+subset_grid <- expand.grid(rep(list(c(0, 1)), 8))
+
+enumerate_family <- function(pred_vec, abbr_vec, family_label, sigma2_ref) {
+  colnames(subset_grid) <- pred_vec
+  out <- vector("list", nrow(subset_grid))
+  for (i in seq_len(nrow(subset_grid))) {
+    sel <- pred_vec[as.logical(unlist(subset_grid[i, ]))]
+    k <- length(sel)
+    p <- k + 1
+    K <- k + 2
+
+    if (k == 0) {
+      f_str <- "Strength ~ 1"
+      p_str <- "(Intercept only)"
+      s_str <- "(Intercept)"
+    } else {
+      f_str <- paste("Strength ~", paste(sel, collapse = " + "))
+      p_str <- paste(sel, collapse = ", ")
+      s_str <- paste(abbr_vec[sel], collapse = ", ")
+    }
+
+    fit <- lm(as.formula(f_str), data = train_data)
+    sf  <- summary(fit)
+    e   <- residuals(fit)
+    h   <- hatvalues(fit)
+    rss <- sum(e^2)
+
+    aic_v  <- AIC(fit)
+    aicc_v <- aic_v + (2 * K * (K + 1)) / (n_train - K - 1)
+    bic_v  <- BIC(fit)
+    cp_v   <- (rss / sigma2_ref) - (n_train - 2 * p)
+    loocv  <- mean((e / (1 - h))^2)
+    gcv    <- (rss / n_train) / (1 - p / n_train)^2
+
+    out[[i]] <- data.frame(
+      Family     = family_label,
+      Size_k     = k,
+      p_param    = p,
+      Predictors = p_str,
+      Pred_Short = s_str,
+      Formula    = f_str,
+      RSS        = rss,
+      R2         = sf$r.squared,
+      Adj_R2     = sf$adj.r.squared,
+      Cp         = cp_v,
+      AIC        = aic_v,
+      AICc       = aicc_v,
+      BIC        = bic_v,
+      LOOCV_MSE  = loocv,
+      GCV        = gcv,
+      stringsAsFactors = FALSE
+    )
+  }
+  bind_rows(out)
+}
+
+models_lin <- enumerate_family(predictors, pred_abbr, "Linear Age", init_sum$sigma^2)
+models_log <- enumerate_family(predictors_log, pred_abbr_log, "log(Age)", logage_sum$sigma^2)
+
+best_lin_bic <- models_lin %>% slice_min(BIC, n = 1, with_ties = FALSE)
+best_log_bic <- models_log %>% slice_min(BIC, n = 1, with_ties = FALSE)
+
+family_comp <- bind_rows(
+  models_lin %>% filter(Size_k == 8) %>% mutate(Spec = "Full (Linear Age)"),
+  best_lin_bic %>% mutate(Spec = "Best BIC (Linear Age)"),
+  models_log %>% filter(Size_k == 8) %>% mutate(Spec = "Full (log(Age))"),
+  best_log_bic %>% mutate(Spec = "Best BIC (log(Age))")
+) %>%
+  select(Spec, Size_k, Adj_R2, LOOCV_MSE, AIC, BIC, Pred_Short)
+
+knitr::kable(
+  family_comp,
+  digits = 3,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "c", "r", "r", "r", "r", "l"),
+  col.names = c("Specification", "k", "Adj. R2", "PRESS/n", "AIC", "BIC", "Predictors"),
+  caption = "Comparison of Linear-Age vs. Respecified log(Age) Candidate Families (Training Set)"
+)
+
+# Detailed all-subsets evaluation on the respecified log(Age) family
+all_models <- models_log %>%
+  mutate(Model_ID = row_number(), Delta_BIC = BIC - min(BIC)) %>%
+  arrange(BIC)
+
+best_adjr2 <- all_models %>% slice_max(Adj_R2, n = 1, with_ties = FALSE)
+best_cp    <- all_models %>% slice_min(Cp, n = 1, with_ties = FALSE)
+best_loocv <- all_models %>% slice_min(LOOCV_MSE, n = 1, with_ties = FALSE)
+best_gcv   <- all_models %>% slice_min(GCV, n = 1, with_ties = FALSE)
+best_aic   <- all_models %>% slice_min(AIC, n = 1, with_ties = FALSE)
+best_aicc  <- all_models %>% slice_min(AICc, n = 1, with_ties = FALSE)
+best_bic   <- all_models %>% slice_min(BIC, n = 1, with_ties = FALSE)
+
+criteria_tbl <- bind_rows(
+  best_adjr2 %>% mutate(Criterion = "Adjusted R^2",    Goal = "Max"),
+  best_cp    %>% mutate(Criterion = "Mallows' Cp",     Goal = "Min"),
+  best_loocv %>% mutate(Criterion = "LOOCV (PRESS/n)", Goal = "Min"),
+  best_gcv   %>% mutate(Criterion = "GCV",             Goal = "Min"),
+  best_aic   %>% mutate(Criterion = "AIC",             Goal = "Min"),
+  best_aicc  %>% mutate(Criterion = "AICc",            Goal = "Min"),
+  best_bic   %>% mutate(Criterion = "BIC",             Goal = "Min")
+) %>%
+  select(Criterion, Goal, Size_k, Adj_R2, Cp, LOOCV_MSE, AIC, BIC, Pred_Short)
+
+knitr::kable(
+  criteria_tbl,
+  digits = 3,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "c", "c", "r", "r", "r", "r", "r", "l"),
+  col.names = c("Criterion", "Goal", "k", "Adj. R2", "Cp", "PRESS/n", "AIC", "BIC", "Predictors"),
+  caption = "Preferred Candidate Models Across Seven Selection Criteria (log(Age) Family)"
+)
+```
+
+```{r model-selection-by-size, fig.width=7.4, fig.height=4.0, fig.cap="Best AIC and BIC Across Model Sizes k = 0 to 8 (log(Age) Family)"}
+best_by_size <- all_models %>%
+  group_by(Size_k) %>%
+  slice_min(BIC, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(Size_k)
+
+knitr::kable(
+  best_by_size %>% select(Size_k, Pred_Short, R2, Adj_R2, Cp, LOOCV_MSE, BIC, Delta_BIC),
+  digits = 3,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("c", "l", "r", "r", "r", "r", "r", "r"),
+  col.names = c("k", "Best Predictors", "R2", "Adj. R2", "Cp", "PRESS/n", "BIC", "Delta BIC"),
+  caption = "Best-Performing Model (Lowest BIC) for Each Model Size (k = 0 to 8)"
+)
+
+fig7_df <- best_by_size %>%
+  select(Size_k, BIC, AIC) %>%
+  pivot_longer(-Size_k, names_to = "Criterion", values_to = "Value")
+
+ggplot(fig7_df, aes(x = Size_k, y = Value, color = Criterion)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.8) +
+  scale_x_continuous(breaks = 0:8) +
+  scale_color_manual(values = c("AIC" = "#1b9e77", "BIC" = "#2c7bb6")) +
+  theme_minimal() +
+  labs(
+    title = "Best AIC and BIC Across Model Sizes (k = 0 to 8)",
+    subtitle = "BIC imposes a stricter complexity penalty (ln(515) = 6.24 vs. 2 per parameter)",
+    x = "Model Size (Number of Predictors, k)",
+    y = "Information Criterion Value"
+  )
+```
+
+```{r model-selection-top10}
+set.seed(1205)
+K_folds <- 10
+fold_id <- sample(rep(seq_len(K_folds), length.out = n_train))
+
+occam_models <- all_models %>% filter(Delta_BIC <= 6)
+top_n_show   <- max(10, nrow(occam_models))
+top_cand     <- all_models %>% slice_head(n = top_n_show)
+
+cv10_vec <- numeric(nrow(top_cand))
+for (i in seq_len(nrow(top_cand))) {
+  f_i    <- as.formula(top_cand$Formula[i])
+  sq_err <- numeric(n_train)
+  for (f in seq_len(K_folds)) {
+    fit_f <- lm(f_i, data = train_data[fold_id != f, ])
+    sq_err[fold_id == f] <- (train_data$Strength[fold_id == f] - predict(fit_f, newdata = train_data[fold_id == f, ]))^2
+  }
+  cv10_vec[i] <- mean(sq_err)
+}
+
+top_models_tbl <- top_cand %>%
+  mutate(
+    CV10_MSE = round(cv10_vec, 3),
+    Tier = case_when(
+      Delta_BIC == 0 ~ "Best BIC",
+      Delta_BIC <= 2 ~ "Competing (<= 2)",
+      Delta_BIC <= 6 ~ "Occam's Window (<= 6)",
+      TRUE           ~ "Weak (> 6)"
+    )
+  ) %>%
+  select(Size_k, Pred_Short, Adj_R2, LOOCV_MSE, CV10_MSE, BIC, Delta_BIC, Tier)
+
+knitr::kable(
+  top_models_tbl,
+  digits = 3,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("c", "l", "r", "r", "r", "r", "r", "l"),
+  col.names = c("k", "Predictors", "Adj. R2", "PRESS/n", "10-Fold MSE", "BIC", "Delta BIC", "Support Tier"),
+  caption = "Leading Candidate Models Ranked by BIC with Cross-Validation Errors (Training Set)"
+)
+```
+
+**Selection Justification and Criteria Agreement:** The `log(Age)` family decisively outperforms the linear-`Age` family on every criterion (reducing $\text{PRESS}/n$ from `r f2(best_lin_bic$LOOCV_MSE)` to `r f2(best_log_bic$LOOCV_MSE)` and BIC by `r f1(best_lin_bic$BIC - best_log_bic$BIC)` points). Within the `log(Age)` family, prediction-oriented criteria (Adjusted $R^2$, $C_p$, LOOCV, GCV, AIC, $\text{AIC}_c$) favor $k = `r best_aic$Size_k`$ (`r best_aic$Predictors`), whereas **BIC** favors the more parsimonious **$k = `r best_bic$Size_k`$** model (**`r best_bic$Predictors`**, $\text{BIC}_{\min} = `r f3(best_bic$BIC)`$). Because BIC penalizes each added parameter by $\ln(515) \approx 6.24$ rather than $2$, it removes volume-collinear aggregate terms that contribute negligible predictive gain, achieving a clean balance of accuracy, interpretability, and reduced collinearity.
+
+# Model Averaging
+
+Applying symmetric **Occam's Window** ($\Delta \text{BIC}_j = \text{BIC}_j - \text{BIC}_{\min} \le 6$) retains **`r nrow(occam_models)`** plausible candidate models. Approximate posterior model weights, Posterior Inclusion Probabilities (PIPs), unconditional BMA estimates, and BMA standard errors are computed as:
+
+$$p_j = \frac{\exp(-0.5\,\Delta\text{BIC}_j)}{\sum_{r \in \mathcal{A}} \exp(-0.5\,\Delta\text{BIC}_r)}, \quad \text{PIP}_m = \sum_{j \in \mathcal{A}} p_j\,\mathbf{1}(m \in M_j), \quad \hat{\beta}_{m,\text{BMA}} = \sum_{j \in \mathcal{A}} p_j \hat{\beta}_{m,j}.$$
+
+```{r bma-analysis}
+bma_models <- occam_models %>%
+  mutate(
+    Raw_Weight  = exp(-0.5 * Delta_BIC),
+    Post_Weight = Raw_Weight / sum(Raw_Weight)
+  )
+
+knitr::kable(
+  bma_models %>% select(Size_k, Pred_Short, BIC, Delta_BIC, Post_Weight),
+  digits = 4,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("c", "l", "r", "r", "r"),
+  col.names = c("k", "Predictors", "BIC", "Delta BIC", "Posterior Weight (p_j)"),
+  caption = "Retained Models in Occam's Window (Delta BIC <= 6) and Posterior Model Weights"
+)
+
+n_bma     <- nrow(bma_models)
+all_terms <- c("(Intercept)", predictors_log)
+
+coef_mat <- matrix(0, nrow = n_bma, ncol = length(all_terms), dimnames = list(NULL, all_terms))
+var_mat  <- matrix(0, nrow = n_bma, ncol = length(all_terms), dimnames = list(NULL, all_terms))
+inc_mat  <- matrix(0, nrow = n_bma, ncol = length(all_terms), dimnames = list(NULL, all_terms))
+pred_mat <- matrix(0, nrow = n_train, ncol = n_bma)
+
+for (j in seq_len(n_bma)) {
+  fit_j   <- lm(as.formula(bma_models$Formula[j]), data = train_data)
+  s_j     <- summary(fit_j)$coefficients
+  terms_j <- rownames(s_j)
+
+  coef_mat[j, terms_j] <- s_j[, "Estimate"]
+  var_mat[j, terms_j]  <- s_j[, "Std. Error"]^2
+  inc_mat[j, terms_j]  <- 1
+  pred_mat[, j]        <- predict(fit_j, newdata = train_data)
+}
+
+w             <- bma_models$Post_Weight
+pip           <- as.numeric(crossprod(w, inc_mat))
+bma_beta      <- as.numeric(crossprod(w, coef_mat))
+bma_var       <- sapply(seq_along(all_terms), function(m) {
+  sum(w * (var_mat[, m] + (coef_mat[, m] - bma_beta[m])^2))
+})
+bma_se        <- sqrt(bma_var)
+bma_cond_beta <- ifelse(pip > 0, bma_beta / pip, 0)
+
+best_bic_fit   <- lm(as.formula(best_bic$Formula), data = train_data)
+best_bic_coefs <- setNames(rep(0, length(all_terms)), all_terms)
+best_bic_coefs[names(coef(best_bic_fit))] <- coef(best_bic_fit)
+
+bma_summary <- data.frame(
+  Term         = all_terms,
+  PIP          = pip,
+  BMA_Est      = bma_beta,
+  BMA_SE       = bma_se,
+  Cond_Est     = bma_cond_beta,
+  Best_BIC_Est = as.numeric(best_bic_coefs)
+)
+
+knitr::kable(
+  bma_summary,
+  digits = 4,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "r"),
+  col.names = c("Term", "PIP", "BMA Est.", "BMA SE", "Cond. Est.", "Best BIC Est."),
+  caption = "Posterior Inclusion Probabilities (PIP) and BMA Estimates vs. Single Best BIC Model"
+)
+```
+
+```{r bma-plots, fig.width=7.5, fig.height=3.9, fig.cap="Posterior Inclusion Probabilities (Left) and BMA vs. Single Best BIC Predictions (Right)"}
+bma_pred      <- as.numeric(pred_mat %*% w)
+best_bic_pred <- predict(best_bic_fit, newdata = train_data)
+pred_diff     <- bma_pred - best_bic_pred
+
+pred_comp <- data.frame(
+  Metric = c(
+    "Training RMSE -- Single Best BIC Model (MPa)",
+    "Training RMSE -- BMA (MPa)",
+    "Correlation Between BMA & Best BIC Predictions",
+    "Mean Absolute Difference |BMA - Best BIC| (MPa)",
+    "Maximum Absolute Difference |BMA - Best BIC| (MPa)"
+  ),
+  Value = c(
+    sqrt(mean((train_data$Strength - best_bic_pred)^2)),
+    sqrt(mean((train_data$Strength - bma_pred)^2)),
+    cor(bma_pred, best_bic_pred),
+    mean(abs(pred_diff)),
+    max(abs(pred_diff))
+  )
+)
+
+knitr::kable(
+  pred_comp,
+  digits = 4,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r"),
+  col.names = c("Prediction Comparison Metric", "Value"),
+  caption = "Comparison of Training-Set Predictions: BMA vs. Single Best BIC Model"
+)
+
+pip_plot_df <- bma_summary %>%
+  filter(Term != "(Intercept)") %>%
+  arrange(PIP) %>%
+  mutate(Term = factor(Term, levels = Term))
+
+par(mfrow = c(1, 2), mar = c(4.2, 6.2, 2.5, 1.0))
+bp_x <- barplot(
+  pip_plot_df$PIP,
+  names.arg = pip_plot_df$Term,
+  horiz = TRUE, las = 1, xlim = c(0, 1.15),
+  col = "#2c7bb6", border = NA,
+  xlab = "Posterior Inclusion Probability",
+  main = "BMA Posterior Inclusion Probabilities"
+)
+abline(v = 0.5, col = "#d7191c", lty = 2, lwd = 1.5)
+text(pip_plot_df$PIP + 0.03, bp_x, labels = f3(pip_plot_df$PIP), pos = 4, cex = 0.78)
+
+par(mar = c(4.2, 4.2, 2.5, 1.0))
+plot(best_bic_pred, bma_pred, pch = 19, cex = 0.65, col = adjustcolor("#2c7bb6", 0.55),
+     xlab = "Single Best BIC Prediction (MPa)", ylab = "BMA Prediction (MPa)",
+     main = "BMA vs. Single Best BIC Predictions")
+abline(0, 1, col = "#d7191c", lty = 2, lwd = 1.8)
+par(mfrow = c(1, 1))
+```
+
+**Interpretation:** The top-ranked BIC model receives posterior weight $p_1 = `r f4(bma_models$Post_Weight[1])`$, while the remaining `r fpct1(1 - bma_models$Post_Weight[1])` of posterior support is shared across the competing models in Occam's Window. Core predictors achieve $\text{PIP} = 1.0000$ and stable marginal effects, whereas borderline aggregate terms carry low PIPs and are shrunk smoothly toward zero in the unconditional BMA estimates. BMA and single best BIC predictions align very closely ($r = `r f4(cor(bma_pred, best_bic_pred))`$, mean absolute difference $= `r f4(mean(abs(pred_diff)))`\text{ MPa}$).
+
+# Model Validation
+
+## Locking the Pre-Specified Model
+
+Strictly prior to examining the reserved validation subsample ($n_{\text{val}} = 515$), we lock our selected regression specification from Parts I--VII:
+
+> **Locked Model Specification:** `r best_bic$Formula` ($k = `r best_bic$Size_k`$ predictors from the respecified `log(Age)` family).
+
+## Out-of-Sample Accuracy and Confirmatory Refit
+
+```{r validation-analysis}
+locked_formula   <- as.formula(best_bic$Formula)
+train_locked_fit <- lm(locked_formula, data = train_data)
+val_oos_preds    <- predict(train_locked_fit, newdata = val_data)
+
+oos_rmse <- sqrt(mean((val_data$Strength - val_oos_preds)^2))
+oos_mae  <- mean(abs(val_data$Strength - val_oos_preds))
+oos_r2   <- 1 - sum((val_data$Strength - val_oos_preds)^2) /
+  sum((val_data$Strength - mean(val_data$Strength))^2)
+
+val_conf_model <- lm(locked_formula, data = val_data)
+val_sum        <- summary(val_conf_model)
+val_coef       <- coef(val_sum)
+val_ci         <- confint(val_conf_model, level = 0.95)
+f_val          <- val_sum$fstatistic
+p_val          <- pf(f_val[1], f_val[2], f_val[3], lower.tail = FALSE)
+
+val_metrics_tbl <- data.frame(
+  Metric = c(
+    "Out-of-Sample Validation RMSE (MPa)",
+    "Out-of-Sample Validation MAE (MPa)",
+    "Out-of-Sample Validation R-squared",
+    "Confirmatory Refit R-squared (n = 515)",
+    "Confirmatory Refit Adjusted R-squared",
+    "Confirmatory Refit RSE (MPa)",
+    "Confirmatory Overall F-statistic (p-value)"
+  ),
+  Value = c(
+    f4(oos_rmse),
+    f4(oos_mae),
+    f4(oos_r2),
+    f4(val_sum$r.squared),
+    f4(val_sum$adj.r.squared),
+    f4(val_sum$sigma),
+    paste0(f2(f_val[1]), " (", fmt_p(p_val), ")")
+  )
+)
+
+knitr::kable(
+  val_metrics_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r"),
+  col.names = c("Validation & Confirmatory Metric", "Value"),
+  caption = "Out-of-Sample Predictive Performance and Confirmatory Fit Summary (n = 515)"
+)
+
+val_coef_tbl <- data.frame(
+  Term       = rownames(val_coef),
+  Estimate   = round(val_coef[, 1], 4),
+  Std_Error  = round(val_coef[, 2], 4),
+  CI_95_Low  = round(val_ci[, 1], 4),
+  CI_95_High = round(val_ci[, 2], 4),
+  t_value    = round(val_coef[, 3], 3),
+  p_value    = fmt_p(val_coef[, 4]),
+  row.names  = NULL
+)
+
+knitr::kable(
+  val_coef_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "r", "r"),
+  col.names = c("Term", "Estimate", "Std. Error", "95% CI Low", "95% CI High", "t-value", "p-value"),
+  caption = "Confirmatory OLS Estimates on the Untouched Validation Subsample (n = 515)"
+)
+
+tr_locked_coef <- coef(summary(train_locked_fit))
+stability_tbl <- data.frame(
+  Term       = rownames(tr_locked_coef),
+  Train_Est  = round(tr_locked_coef[, 1], 4),
+  Train_SE   = round(tr_locked_coef[, 2], 4),
+  Val_Est    = round(val_coef[, 1], 4),
+  Val_SE     = round(val_coef[, 2], 4),
+  Difference = round(val_coef[, 1] - tr_locked_coef[, 1], 4),
+  Val_p      = fmt_p(val_coef[, 4]),
+  row.names  = NULL
+)
+
+knitr::kable(
+  stability_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "r", "r"),
+  col.names = c("Term", "Train Est.", "Train SE", "Val Est.", "Val SE", "Diff", "Val p-value"),
+  caption = "Parameter Stability Between Exploratory (Training) and Confirmatory (Validation) Subsamples"
+)
+```
+
+```{r validation-plots, fig.width=7.5, fig.height=3.3, fig.cap="Validation Diagnostics: Observed vs. Predicted, Residuals vs. Fitted, and Normal Q-Q Plot"}
+par(mfrow = c(1, 3), mar = c(4.0, 4.0, 2.5, 0.8))
+
+plot(val_oos_preds, val_data$Strength, pch = 19, cex = 0.6, col = adjustcolor("#2c7bb6", 0.5),
+     xlab = "Predicted Strength (MPa)", ylab = "Observed Strength (MPa)", main = "Observed vs. Predicted")
+abline(0, 1, col = "#d7191c", lwd = 1.8, lty = 2)
+
+val_fit_v <- fitted(val_conf_model)
+val_res_v <- residuals(val_conf_model)
+plot(val_fit_v, val_res_v, pch = 19, cex = 0.6, col = adjustcolor("#2c7bb6", 0.5),
+     xlab = "Fitted Values (MPa)", ylab = "Residuals (MPa)", main = "Residuals vs. Fitted")
+abline(h = 0, col = "#d7191c", lwd = 1.4, lty = 2)
+lines(lowess(val_fit_v, val_res_v), col = "#1b9e77", lwd = 2)
+
+qqnorm(val_res_v, pch = 19, cex = 0.6, col = adjustcolor("#2c7bb6", 0.5), main = "Normal Q-Q Plot")
+qqline(val_res_v, col = "#d7191c", lwd = 1.8)
+
+par(mfrow = c(1, 1))
+```
+
+**Generalization and Exploratory vs. Confirmatory Inference:** The locked `log(Age)` model generalizes strongly to the independent validation subsample, achieving an out-of-sample RMSE of **`r f4(oos_rmse)` MPa** (MAE $= `r f4(oos_mae)`\text{ MPa}$, $R^2_{\text{OOS}} = `r f4(oos_r2)`$) and a confirmatory refit $R^2$ of **`r f4(val_sum$r.squared)`** ($F(`r f_val[2]`, `r f_val[3]`) = `r f2(f_val[1])`$, $p `r fp_eq(p_val)`$). Every slope preserves the exact sign and closely matches the training magnitude. Crucially, reusing the same training observations for both subset selection and hypothesis testing induces **post-selection inference bias**---inflating apparent $R^2$, deflating standard errors, and producing overly optimistic $p$-values. Pre-selection sample splitting restores valid nominal frequentist guarantees for the confirmatory intervals and tests reported above.
+
+# Polynomial Regression and Interaction Effects
+
+## Second-Order Response Surface Specification (`Cement` and `Age`)
+
+To investigate curvature and potential synergy directly on the original measurement scales, we select **`Cement` ($X_1$)** and **`Age` ($X_2$)**---the two primary physical drivers of hydration and strength development---and compare nested polynomial specifications on the training subsample while strictly observing the **principle of marginality** (retaining all lower-order terms whenever a squared, cubic, or interaction term is included):
+
+- **M1 (First-Order Linear):** $E(Y \mid X_1, X_2) = \beta_0 + \beta_1 X_1 + \beta_2 X_2$
+- **M2 (Additive Quadratic):** $E(Y \mid X_1, X_2) = \beta_0 + \beta_1 X_1 + \beta_2 X_2 + \beta_3 X_1^2 + \beta_4 X_2^2$
+- **M3 (Cubic in Age):** $E(Y \mid X_1, X_2) = \beta_0 + \beta_1 X_1 + \beta_2 X_2 + \beta_3 X_1^2 + \beta_4 X_2^2 + \beta_5 X_2^3$
+- **M4 (Full Second-Order Response Surface):**
+  $$E(Y \mid X_1, X_2) = \beta_0 + \beta_1 X_1 + \beta_2 X_2 + \beta_3 X_1^2 + \beta_4 X_2^2 + \beta_5 X_1 X_2.$$
+
+We also fit M4 using mean-centered predictors (`Cement_c`, `Age_c`) to reduce nonessential polynomial collinearity and make the linear terms directly interpretable at the sample means ($\bar{X}_1 = `r f1(mean_cement_tr)`\text{ kg/m}^3$, $\bar{X}_2 = `r f1(mean_age_tr)`$ days).
+
+```{r poly-regression}
+poly_m1_linear   <- lm(Strength ~ Cement + Age, data = train_data)
+poly_m2_quad     <- lm(Strength ~ Cement + Age + I(Cement^2) + I(Age^2), data = train_data)
+poly_m3_cubic    <- lm(Strength ~ Cement + Age + I(Cement^2) + I(Age^2) + I(Age^3), data = train_data)
+poly_m4_surf     <- lm(Strength ~ Cement + Age + I(Cement^2) + I(Age^2) + Cement:Age, data = train_data)
+poly_m4_centered <- lm(Strength ~ Cement_c + Age_c + I(Cement_c^2) + I(Age_c^2) + Cement_c:Age_c, data = train_data)
+
+poly_list <- list(
+  "M1: Linear (X1 + X2)"                           = poly_m1_linear,
+  "M2: Additive Quadratic (X1 + X2 + X1^2 + X2^2)" = poly_m2_quad,
+  "M3: Cubic in Age (M2 + X2^3)"                   = poly_m3_cubic,
+  "M4: Second-Order Surface (M2 + X1*X2)"          = poly_m4_surf
+)
+
+poly_comp_tbl <- bind_rows(lapply(names(poly_list), function(nm) {
+  m  <- poly_list[[nm]]
+  sm <- summary(m)
+  data.frame(
+    Model  = nm,
+    Params = length(coef(m)),
+    R2     = round(sm$r.squared, 4),
+    Adj_R2 = round(sm$adj.r.squared, 4),
+    RSE    = round(sm$sigma, 4),
+    AIC    = round(AIC(m), 2),
+    BIC    = round(BIC(m), 2),
+    stringsAsFactors = FALSE
+  )
+}))
+
+knitr::kable(
+  poly_comp_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "c", "r", "r", "r", "r", "r"),
+  col.names = c("Polynomial Specification", "p", "R2", "Adj. R2", "RSE (MPa)", "AIC", "BIC"),
+  caption = "Comparison of Nested Polynomial and Second-Order Response-Surface Models (Cement & Age)"
+)
+
+anova_m1_m2 <- anova(poly_m1_linear, poly_m2_quad)
+anova_m2_m4 <- anova(poly_m2_quad, poly_m4_surf)
+anova_m2_m3 <- anova(poly_m2_quad, poly_m3_cubic)
+
+poly_anova_tbl <- data.frame(
+  Comparison = c(
+    "M1 (Linear) vs. M2 (Add Quadratic: Cement^2 + Age^2)",
+    "M2 (Quadratic) vs. M4 (Add Interaction: Cement * Age)",
+    "M2 (Quadratic) vs. M3 (Add Cubic: Age^3)"
+  ),
+  Df_Added = c(anova_m1_m2$Df[2], anova_m2_m4$Df[2], anova_m2_m3$Df[2]),
+  RSS_Drop = round(c(anova_m1_m2$`Sum of Sq`[2], anova_m2_m4$`Sum of Sq`[2], anova_m2_m3$`Sum of Sq`[2]), 2),
+  F_stat   = round(c(anova_m1_m2$F[2], anova_m2_m4$F[2], anova_m2_m3$F[2]), 3),
+  p_value  = fmt_p(c(anova_m1_m2$`Pr(>F)`[2], anova_m2_m4$`Pr(>F)`[2], anova_m2_m3$`Pr(>F)`[2]))
+)
+
+knitr::kable(
+  poly_anova_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "c", "r", "r", "r"),
+  col.names = c("Nested Model Comparison", "df", "RSS Drop", "F-stat", "p-value"),
+  caption = "Nested ANOVA F-Tests for Quadratic, Interaction, and Cubic Terms"
+)
+
+s_raw <- coef(summary(poly_m4_surf))
+s_cen <- coef(summary(poly_m4_centered))
+
+surface_coef_tbl <- data.frame(
+  Term         = c("(Intercept)", "Cement (X1)", "Age (X2)", "Cement^2 (X1^2)", "Age^2 (X2^2)", "Cement x Age (X1*X2)"),
+  Raw_Est      = round(s_raw[, 1], 6),
+  Raw_SE       = round(s_raw[, 2], 6),
+  Raw_p        = fmt_p(s_raw[, 4]),
+  Centered_Est = round(s_cen[, 1], 6),
+  Centered_SE  = round(s_cen[, 2], 6),
+  Centered_p   = fmt_p(s_cen[, 4]),
+  row.names    = NULL
+)
+
+knitr::kable(
+  surface_coef_tbl,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("l", "r", "r", "r", "r", "r", "r"),
+  col.names = c("Term", "Raw Est.", "Raw SE", "Raw p", "Centered Est.", "Centered SE", "Centered p"),
+  caption = "Second-Order Response Surface (M4) Parameter Estimates: Raw vs. Mean-Centered Predictors"
+)
+```
+
+## Conditional Partial Slopes and Regression Surface Visualizations
+
+Under the full second-order model M4, the conditional partial slopes vary with both predictor values:
+
+$$\frac{\partial \widehat{\text{Strength}}}{\partial \text{Cement}} = \hat{\beta}_1 + 2\hat{\beta}_3\,\text{Cement} + \hat{\beta}_5\,\text{Age}, \qquad \frac{\partial \widehat{\text{Strength}}}{\partial \text{Age}} = \hat{\beta}_2 + 2\hat{\beta}_4\,\text{Age} + \hat{\beta}_5\,\text{Cement}.$$
+
+```{r poly-conditional-slopes}
+b_surf <- coef(poly_m4_surf)
+
+grid_cond <- expand.grid(
+  Cement_Level = c(200, 300, 450),
+  Age_Days     = c(7, 28, 90, 180)
+) %>%
+  mutate(
+    Slope_Cement = round(b_surf["Cement"] + 2 * b_surf["I(Cement^2)"] * Cement_Level + b_surf["Cement:Age"] * Age_Days, 4),
+    Slope_Age    = round(b_surf["Age"]    + 2 * b_surf["I(Age^2)"]    * Age_Days     + b_surf["Cement:Age"] * Cement_Level, 4),
+    Pred_MPa     = round(predict(poly_m4_surf, newdata = data.frame(Cement = Cement_Level, Age = Age_Days)), 2)
+  )
+
+knitr::kable(
+  grid_cond,
+  booktabs = TRUE,
+  row.names = FALSE,
+  align = c("r", "r", "r", "r", "r"),
+  col.names = c("Cement (kg/m^3)", "Age (Days)", "dY/dCement", "dY/dAge", "Predicted Strength (MPa)"),
+  caption = "Conditional Partial Slopes and Predicted Strength Across Cement Levels and Curing Ages (Model M4)"
+)
+```
+
+```{r poly-effect-slices, fig.width=7.4, fig.height=4.2, fig.cap="Effect Display Slices: Predicted Strength vs. Curing Age at 25th, 50th, and 75th Percentiles of Cement (Model M4)"}
+cem_q   <- round(quantile(train_data$Cement, probs = c(0.25, 0.50, 0.75)))
+age_seq <- seq(min(train_data$Age), max(train_data$Age), length.out = 150)
+
+effect_grid_age <- expand.grid(Age = age_seq, Cement = as.numeric(cem_q)) %>%
+  mutate(
+    Pred         = predict(poly_m4_surf, newdata = .),
+    Cement_Group = factor(paste0("Cement = ", Cement, " kg/m^3"),
+                          levels = paste0("Cement = ", cem_q, " kg/m^3"))
+  )
+
+ggplot(effect_grid_age, aes(x = Age, y = Pred, color = Cement_Group)) +
+  geom_line(linewidth = 1.1) +
+  scale_color_manual(values = c("#2c7bb6", "#1b9e77", "#d7191c")) +
+  theme_minimal() +
+  labs(
+    title = "Second-Order Polynomial Effect Display: Predicted Strength vs. Age",
+    subtitle = "Evaluated at 25th, 50th, and 75th percentiles of Cement (Model M4)",
+    x = "Curing Age (Days)",
+    y = "Predicted Compressive Strength (MPa)",
+    color = "Mixture Cement Level"
+  )
+```
+
+```{r poly-surface-2d-3d, fig.width=7.5, fig.height=3.8, fig.cap="2D Contour Plot (Left) and 3D Perspective Regression Surface (Right) for Second-Order Model M4"}
+cem_grid <- seq(min(train_data$Cement), max(train_data$Cement), length.out = 35)
+age_grid <- seq(min(train_data$Age), max(train_data$Age), length.out = 35)
+z_mat <- outer(cem_grid, age_grid, function(c_val, a_val) {
+  predict(poly_m4_surf, newdata = data.frame(Cement = c_val, Age = a_val))
+})
+
+par(mfrow = c(1, 2), mar = c(4.0, 4.0, 2.5, 1.0))
+image(cem_grid, age_grid, z_mat, col = hcl.colors(20, "YlGnBu", rev = TRUE),
+      xlab = "Cement (kg/m^3)", ylab = "Curing Age (Days)", main = "2D Response Surface Contours (MPa)")
+contour(cem_grid, age_grid, z_mat, add = TRUE, drawlabels = TRUE, labcex = 0.75, col = "gray20")
+
+persp(cem_grid, age_grid, z_mat,
+      theta = 35, phi = 25, expand = 0.65,
+      col = adjustcolor("#2c7bb6", 0.75), border = "gray35", shade = 0.35,
+      ticktype = "detailed",
+      xlab = "Cement", ylab = "Age", zlab = "Strength (MPa)",
+      main = "3D Second-Order Regression Surface")
+par(mfrow = c(1, 1))
+```
+
+**Substantive Interpretation of Nonlinearity:** Adding quadratic terms (`M1` $\to$ `M2`) produces a highly significant reduction in residual sum of squares ($F = `r f2(anova_m1_m2$F[2])`$, $p = `r fmt_p(anova_m1_m2[2, "Pr(>F)"])`$), driven primarily by strong negative curvature in `Age^2` ($\hat{\beta}_4 < 0$): strength increases rapidly during early hydration (7--28 days) and exhibits diminishing marginal returns at extended curing ages (90--180 days). Adding a cubic `Age^3` term (`M3`) further improves fit within the polynomial family, while the `Cement x Age` interaction (`M4`, $F = `r f2(anova_m2_m4$F[2])`$, $p = `r fmt_p(anova_m2_m4[2, "Pr(>F)"])`$) shows whether marginal curing gains depend on cement dosage. Importantly, as the parabolic downturn at extreme ages (300--365 days) in the effect display illustrates, a finite-degree quadratic polynomial is only a local approximation—reinforcing why the monotonically concave **`log(Age)`** respecification validated in Parts IV--VIII is physically preferable for global strength prediction across the full 1--365 day curing horizon.
+
+# Conclusion
+
+Integrating classical diagnostics, collinearity assessment, all-subsets model selection, Bayesian Model Averaging, independent sample-splitting validation, and polynomial response-surface analysis yields a consistent and physically grounded conclusion. Replacing linear `Age` with `log(Age)` resolves the dominant functional misspecification revealed by Component-Plus-Residual plots and boosts explanatory power substantially, while BIC-based subset selection eliminates volume-collinear aggregate terms without sacrificing predictive accuracy. On the untouched validation subsample ($n = `r n_val`$), the locked minimum-BIC `log(Age)` model (`r best_bic$Predictors`) achieves an out-of-sample RMSE of **`r f4(oos_rmse)` MPa** ($R^2_{\text{OOS}} = `r f4(oos_r2)`$) with stable parameter estimates and confirmed statistical significance across all retained predictors.
+
+# References
+
+- Fox, J., & Weisberg, S. (2019). *An R Companion to Applied Regression* (3rd ed.). Sage Publications.
+- Raftery, A. E. (1995). Bayesian model selection in social research. *Sociological Methodology*, 25, 111--163.
+- Yeh, I.-C. (1998). Modeling of strength of high-performance concrete using artificial neural networks. *Cement and Concrete Research*, 28(12), 1797--1808.
+- Yeh, I.-C. (1998). *Concrete Compressive Strength* [Dataset]. UCI Machine Learning Repository. `https://doi.org/10.24432/C5PK67`.
